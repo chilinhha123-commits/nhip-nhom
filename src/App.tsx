@@ -304,7 +304,14 @@ function TaskCard({
   return (
     <article
       className={`task-card ${task.status === "DONE" ? "completed-card" : ""}`}
+      draggable={true}
       onClick={onOpen}
+      onDragStart={(event) => {
+        event.stopPropagation();
+        event.dataTransfer.setData("text/plain", task.id);
+        event.dataTransfer.effectAllowed = "move";
+      }}
+      onDragEnd={(event) => event.stopPropagation()}
       onKeyDown={(event) => {
         if (event.key === "Enter" || event.key === " ") onOpen();
       }}
@@ -1711,6 +1718,7 @@ export default function App() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [socket, setSocket] = useState<Socket | null>(null);
   const browserReminderKeys = useRef(new Set<string>());
+  const statusUpdateVersions = useRef(new Map<string, number>());
   const [statsNow, setStatsNow] = useState(Date.now());
   const [workspaceName, setWorkspaceName] = useState("");
   const [joinCode, setJoinCode] = useState("");
@@ -2056,16 +2064,30 @@ export default function App() {
 
   async function changeStatus(taskId: string, status: Status) {
     if (!session) return;
+    const originalStatus = tasks.find((task) => task.id === taskId)?.status;
+    if (!originalStatus || originalStatus === status) return;
+
+    const version = (statusUpdateVersions.current.get(taskId) || 0) + 1;
+    statusUpdateVersions.current.set(taskId, version);
+    setTasks((current) =>
+      current.map((task) => (task.id === taskId ? { ...task, status } : task)),
+    );
     try {
       await api(`/api/tasks/${taskId}/status`, session, {
         method: "PATCH",
         body: JSON.stringify({ status }),
       });
-      setTasks((current) =>
-        current.map((task) => (task.id === taskId ? { ...task, status } : task)),
-      );
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Không đổi được trạng thái.");
+      if (statusUpdateVersions.current.get(taskId) === version) {
+        setTasks((current) =>
+          current.map((task) =>
+            task.id === taskId && task.status === status
+              ? { ...task, status: originalStatus }
+              : task,
+          ),
+        );
+        setNotice("Không thể chuyển nhiệm vụ. Trạng thái cũ đã được khôi phục.");
+      }
     }
   }
 
@@ -2510,7 +2532,16 @@ export default function App() {
             {statuses.map((status) => {
               const columnTasks = filteredTasks.filter((task) => task.status === status.key);
               return (
-                <div className={`kanban-column column-${status.key.toLowerCase()}`} key={status.key}>
+                <div
+                  className={`kanban-column column-${status.key.toLowerCase()}`}
+                  key={status.key}
+                  onDragOver={(event) => event.preventDefault()}
+                  onDrop={(event) => {
+                    event.preventDefault();
+                    const taskId = event.dataTransfer.getData("text/plain");
+                    if (taskId) void changeStatus(taskId, status.key);
+                  }}
+                >
                   <div className="column-heading">
                     <h3>{status.label}</h3>
                     <span className="column-count">{columnTasks.length}</span>
